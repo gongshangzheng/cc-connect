@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Toggle a Telegram bot's group privacy mode via @BotFather.
+#
+#   tg-bot-privacy --bot @tangwen_pi_bot --mode off [--space NAME] [--keep] [--dry-run]
+#
+# --mode off  → the bot receives all group messages (needed by chat bridges)
+# --mode on   → Telegram only delivers commands and @mentions
+#
+# Verify afterwards without the browser:
+#   curl -s "https://api.telegram.org/bot$TOKEN/getMe" | grep can_read_all_group_messages
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bot=""; mode=""; space="telegram-bot-ops"; keep=0; dry=0
+
+usage() {
+  sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bot) bot="${2:?}"; shift 2 ;;
+    --mode) mode="${2:?}"; shift 2 ;;
+    --space) space="${2:?}"; shift 2 ;;
+    --keep) keep=1; shift ;;
+    --dry-run) dry=1; shift ;;
+    -h|--help) usage 0 ;;
+    *) echo "tg-bot-privacy: unknown argument '$1'" >&2; usage 1 ;;
+  esac
+done
+
+[ -n "$bot" ] || { echo "tg-bot-privacy: --bot is required" >&2; exit 2; }
+case "$mode" in
+  off|on) ;;
+  *) echo "tg-bot-privacy: --mode must be 'on' or 'off'" >&2; exit 2 ;;
+esac
+
+case "$bot" in
+  @*) ;;
+  *) bot="@$bot" ;;
+esac
+
+exec "$HERE/_run.sh" "$HERE/../lib/set-privacy.mjs" \
+  "space=$space" "bot=$bot" "mode=$mode" \
+  "keep=$keep" "dryRun=$dry"

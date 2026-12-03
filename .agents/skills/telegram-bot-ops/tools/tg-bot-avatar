@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Set a Telegram bot's profile photo (avatar) via @BotFather.
+#
+#   tg-bot-avatar --bot @tangwen_pi_bot --image /abs/path/avatar.png [--space NAME] [--keep] [--dry-run]
+#
+# Telegram requires a square-ish image; 512x512 PNG/JPG is what works reliably.
+# The Bot API has no endpoint for this, so the web UI is the only path.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bot=""; image=""; space="telegram-bot-ops"; keep=0; dry=0
+
+usage() {
+  sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bot) bot="${2:?}"; shift 2 ;;
+    --image) image="${2:?}"; shift 2 ;;
+    --space) space="${2:?}"; shift 2 ;;
+    --keep) keep=1; shift ;;
+    --dry-run) dry=1; shift ;;
+    -h|--help) usage 0 ;;
+    *) echo "tg-bot-avatar: unknown argument '$1'" >&2; usage 1 ;;
+  esac
+done
+
+[ -n "$bot" ] || { echo "tg-bot-avatar: --bot is required, e.g. --bot @tangwen_pi_bot" >&2; exit 2; }
+[ -n "$image" ] || { echo "tg-bot-avatar: --image is required (absolute path)" >&2; exit 2; }
+
+case "$bot" in
+  @*) ;;
+  *) bot="@$bot" ;;
+esac
+
+case "$image" in
+  /*) ;;
+  *) echo "tg-bot-avatar: --image must be an absolute path" >&2; exit 2 ;;
+esac
+[ -f "$image" ] || { echo "tg-bot-avatar: no such file: $image" >&2; exit 2; }
+
+if command -v sips >/dev/null 2>&1; then
+  w="$(sips -g pixelWidth "$image" 2>/dev/null | awk '/pixelWidth/{print $2}')"
+  h="$(sips -g pixelHeight "$image" 2>/dev/null | awk '/pixelHeight/{print $2}')"
+  if [ -n "${w:-}" ] && [ -n "${h:-}" ] && { [ "$w" -lt 512 ] || [ "$h" -lt 512 ] || [ "$w" -ne "$h" ]; }; then
+    echo "tg-bot-avatar: warning: ${w}x${h}; Telegram looks best with a square >=512x512" >&2
+  fi
+fi
+
+exec "$HERE/_run.sh" "$HERE/../lib/set-avatar.mjs" \
+  "space=$space" "bot=$bot" "image=$image" \
+  "keep=$keep" "dryRun=$dry"

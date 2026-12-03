@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Create a Telegram bot via @BotFather and print its token.
+#
+#   tg-bot-create --name "Pi Coding" --username tangwen_pi_bot [--space NAME] [--keep] [--dry-run]
+#
+# The username is global and must end in "bot". If it is taken, this exits 3 and
+# tells you to pick another one; it never invents a name on your behalf.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+name=""; username=""; space="telegram-bot-ops"; keep=0; dry=0
+
+usage() {
+  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --name) name="${2:?}"; shift 2 ;;
+    --username) username="${2:?}"; shift 2 ;;
+    --space) space="${2:?}"; shift 2 ;;
+    --keep) keep=1; shift ;;
+    --dry-run) dry=1; shift ;;
+    -h|--help) usage 0 ;;
+    *) echo "tg-bot-create: unknown argument '$1'" >&2; usage 1 ;;
+  esac
+done
+
+[ -n "$name" ] || { echo "tg-bot-create: --name is required (BotFather display name)" >&2; exit 2; }
+[ -n "$username" ] || { echo "tg-bot-create: --username is required (must end in 'bot')" >&2; exit 2; }
+case "$username" in
+  *bot|*Bot) ;;
+  *) echo "tg-bot-create: --username must end in 'bot' (Telegram rule)" >&2; exit 2 ;;
+esac
+
+exec "$HERE/_run.sh" "$HERE/../lib/create-bot.mjs" \
+  "space=$space" "displayName=$name" "username=$username" \
+  "keep=$keep" "dryRun=$dry"
