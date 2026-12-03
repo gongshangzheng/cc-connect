@@ -699,6 +699,13 @@ const (
 	MsgWsInitDirNotFound        MsgKey = "ws_init_dir_not_found"
 	MsgWsInitInvalidTarget      MsgKey = "ws_init_invalid_target"
 	MsgWsInitLocalPathsDisabled MsgKey = "ws_init_local_paths_disabled"
+	MsgWsCardTitle              MsgKey = "ws_card_title"
+	MsgWsCardCurrent            MsgKey = "ws_card_current"
+	MsgWsCardBound              MsgKey = "ws_card_bound"
+	MsgWsCardEmpty              MsgKey = "ws_card_empty"
+	MsgWsCardSwitch             MsgKey = "ws_card_switch"
+	MsgWsCardUnbind             MsgKey = "ws_card_unbind"
+	MsgWsCardPageHint           MsgKey = "ws_card_page_hint"
 	MsgBackgroundAutoDenied     MsgKey = "background_auto_denied"
 
 	// Agent system-prompt tool sections (Issue #1655). These are appended
@@ -4284,6 +4291,55 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "已綁定的工作區：",
 		LangJapanese:           "バインドされたワークスペース：",
 		LangSpanish:            "Workspaces vinculados:",
+	},
+	MsgWsCardTitle: {
+		LangEnglish:            "Workspaces",
+		LangChinese:            "工作区",
+		LangTraditionalChinese: "工作區",
+		LangJapanese:           "ワークスペース",
+		LangSpanish:            "Workspaces",
+	},
+	MsgWsCardCurrent: {
+		LangEnglish:            "Current: `%s`",
+		LangChinese:            "当前: `%s`",
+		LangTraditionalChinese: "目前: `%s`",
+		LangJapanese:           "現在: `%s`",
+		LangSpanish:            "Actual: `%s`",
+	},
+	MsgWsCardBound: {
+		LangEnglish:            "Bound: `%s`",
+		LangChinese:            "已绑定: `%s`",
+		LangTraditionalChinese: "已綁定: `%s`",
+		LangJapanese:           "バインド済み: `%s`",
+		LangSpanish:            "Vinculado: `%s`",
+	},
+	MsgWsCardEmpty: {
+		LangEnglish:            "No subdirectory found under base_dir. Use `/workspace route <absolute-path>` instead.",
+		LangChinese:            "base_dir 下没有可用的子目录。可用 `/workspace route <绝对路径>` 指定。",
+		LangTraditionalChinese: "base_dir 下沒有可用的子目錄。可用 `/workspace route <絕對路徑>` 指定。",
+		LangJapanese:           "base_dir に使用できるサブディレクトリがありません。`/workspace route <絶対パス>` を使ってください。",
+		LangSpanish:            "No hay subdirectorios en base_dir. Usa `/workspace route <ruta-absoluta>`.",
+	},
+	MsgWsCardSwitch: {
+		LangEnglish:            "Switch",
+		LangChinese:            "切换",
+		LangTraditionalChinese: "切換",
+		LangJapanese:           "切替",
+		LangSpanish:            "Cambiar",
+	},
+	MsgWsCardUnbind: {
+		LangEnglish:            "Unbind from this channel",
+		LangChinese:            "解除本频道绑定",
+		LangTraditionalChinese: "解除本頻道綁定",
+		LangJapanese:           "このチャンネルのバインドを解除",
+		LangSpanish:            "Desvincular de este canal",
+	},
+	MsgWsCardPageHint: {
+		LangEnglish:            "Page %d/%d — use `/workspace` or the buttons below.",
+		LangChinese:            "第 %d/%d 页 — 可用 `/workspace` 或下方按钮翻页。",
+		LangTraditionalChinese: "第 %d/%d 頁 — 可用 `/workspace` 或下方按鈕翻頁。",
+		LangJapanese:           "%d/%d ページ — `/workspace` または下のボタンで移動。",
+		LangSpanish:            "Página %d/%d — usa `/workspace` o los botones.",
 	},
 	MsgWsSharedNoBinding: {
 		LangEnglish:            "No shared workspace bound to this channel.",

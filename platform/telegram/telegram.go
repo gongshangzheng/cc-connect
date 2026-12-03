@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -118,11 +119,15 @@ type Platform struct {
 	offlineMessageMaxAge   time.Duration
 	skippedOfflineMessages atomic.Int64
 
-	mu                  sync.RWMutex
-	bot                 telegramBot
-	selfUser            *models.User
-	handler             core.MessageHandler
-	lifecycleHandler    core.PlatformLifecycleHandler
+	mu               sync.RWMutex
+	bot              telegramBot
+	selfUser         *models.User
+	handler          core.MessageHandler
+	lifecycleHandler core.PlatformLifecycleHandler
+	// cardNav renders the next card after an inline button click. Registered by
+	// the engine via SetUserAwareCardNavigationHandler; nil when the adapter runs
+	// without an engine (tests, tooling) or when cards are unused.
+	cardNav             core.UserAwareCardNavigationHandler
 	cancel              context.CancelFunc
 	stopping            bool
 	generation          uint64
@@ -298,6 +303,24 @@ func (p *Platform) SetLifecycleHandler(h core.PlatformLifecycleHandler) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.lifecycleHandler = h
+}
+
+// SetCardNavigationHandler implements core.CardNavigable. Telegram keyboards carry
+// no authenticated actor of their own, so this legacy entry point is kept only for
+// adapters that pin the actor elsewhere.
+func (p *Platform) SetCardNavigationHandler(h core.CardNavigationHandler) {
+	if h == nil {
+		p.cardNav = nil
+		return
+	}
+	p.cardNav = func(action, sessionKey, _ string) *core.Card { return h(action, sessionKey) }
+}
+
+// SetUserAwareCardNavigationHandler implements core.UserAwareCardNavigable. The
+// engine registers it so a clicked inline button re-renders the card in place and
+// privileged actions are checked against the actual clicker, not the session owner.
+func (p *Platform) SetUserAwareCardNavigationHandler(h core.UserAwareCardNavigationHandler) {
+	p.cardNav = h
 }
 
 func defaultNewBot(token string, onUpdate func(context.Context, *models.Update), httpClient *http.Client) (telegramBot, *models.User, func(context.Context), error) {
@@ -947,6 +970,14 @@ func (p *Platform) handleCallbackQuery(ctx context.Context, cb *models.CallbackQ
 		chatName = msg.Chat.Title
 	}
 	rctx := replyContext{chatID: chatID, threadID: threadID, messageID: msgID}
+
+	// Card navigation (nav:/dir 2, act:/switch 3, act:/workspace bind x). The
+	// engine renders the next card and reports the clicker separately from the
+	// session key, so privileged actions are checked against the real user.
+	if p.cardNav != nil && (strings.HasPrefix(data, "nav:") || strings.HasPrefix(data, "act:")) {
+		p.handleCardNavCallback(ctx, bot, chatID, msgID, sessionKey, userID, data)
+		return
+	}
 
 	emptyMarkup := &models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}}
 
@@ -1617,6 +1648,273 @@ func (p *Platform) SendWithButtons(ctx context.Context, rctx any, content string
 		}
 	}
 	return nil
+}
+
+// telegramCardCallbackDataLimit is Telegram's documented cap for callback_data.
+const telegramCardCallbackDataLimit = 64
+
+// telegramCardMarkup converts the card's buttons into an inline keyboard. Rows
+// are preserved so related buttons stay side by side. Buttons whose callback
+// payload would exceed Telegram's limit are dropped: sending them would produce a
+// button that fails on every click.
+//
+// A CardListItem is a Feishu concept: description text on the left, a narrow
+// button on the right. Telegram has no such two-column row, and the message body
+// is rendered separately (see telegramCardText), so a list item must carry its
+// own label into the keyboard or every row would read as the same generic button.
+func telegramCardMarkup(card *core.Card) *models.InlineKeyboardMarkup {
+	var out [][]models.InlineKeyboardButton
+	for _, elem := range card.Elements {
+		switch e := elem.(type) {
+		case core.CardActions:
+			var btns []models.InlineKeyboardButton
+			for _, b := range e.Buttons {
+				if len(b.Value) > telegramCardCallbackDataLimit {
+					slog.Warn("telegram: dropping card button with oversized callback data",
+						"button", b.Text, "bytes", len(b.Value))
+					continue
+				}
+				btns = append(btns, models.InlineKeyboardButton{Text: b.Text, CallbackData: b.Value})
+			}
+			if len(btns) > 0 {
+				out = append(out, btns)
+			}
+		case core.CardListItem:
+			if row := telegramCardListRow(e); len(row) > 0 {
+				out = append(out, row)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return &models.InlineKeyboardMarkup{InlineKeyboard: out}
+}
+
+// telegramCardListRow turns a CardListItem into a single keyboard row whose button
+// label is the row's own description. The description is a markdown string on
+// Feishu (marker, index, backticked name, message count); Telegram button labels
+// are plain text with a hard byte budget, so formatting is stripped and the label
+// is shortened from the left, keeping the tail where the identifying name lives.
+func telegramCardListRow(e core.CardListItem) []models.InlineKeyboardButton {
+	if len(e.BtnValue) > telegramCardCallbackDataLimit {
+		slog.Warn("telegram: dropping list row with oversized callback data",
+			"row", e.Text, "bytes", len(e.BtnValue))
+		return nil
+	}
+	label := telegramButtonLabel(e.Text, e.BtnText)
+	return []models.InlineKeyboardButton{{Text: label, CallbackData: e.BtnValue}}
+}
+
+// telegramButtonLabelLimit stays under Telegram's documented 64-byte cap for
+// button text with room for the leading index and trailing ellipsis.
+const telegramButtonLabelLimit = 56
+
+// telegramButtonLabel builds the keyboard label for a list row. It prefers the
+// row description (so the user sees what the row *is*) and falls back to the
+// original button text when the description is empty. Markdown decoration is
+// removed because button labels are plain text.
+//
+// List rows produced by the engine are "<marker><index>. <name> · <meta>" for
+// sessions and "<marker><index>. `<path>`" for directories. The name is the part
+// the user needs to recognise the row, so when the label is too long the less
+// useful parts go first: the trailing metadata (message counts, dates), then the
+// directory prefix (the basename identifies a repo far better than its parent
+// path), and only then characters from the middle.
+func telegramButtonLabel(desc, fallback string) string {
+	label := desc
+	if strings.TrimSpace(label) == "" {
+		label = fallback
+	}
+	// The list-item marker (▶ current / ◻ other) is layout noise on a button.
+	label = strings.TrimPrefix(strings.TrimSpace(label), "▶")
+	label = strings.TrimPrefix(strings.TrimSpace(label), "◻")
+	label = strings.TrimSpace(label)
+	label = core.StripMarkdown(label)
+	label = strings.Join(strings.Fields(label), " ")
+	if label == "" {
+		label = fallback
+	}
+
+	// The identifying part of a row is its name; counts, dates and long parent
+	// paths are secondary. Drop them up front so short and long rows read the
+	// same, rather than only trimming once a row happens to exceed the budget.
+	// 1) Trailing metadata: "3. name · 12 条消息 · 12-01 15:04" → "3. name".
+	if head, _, found := strings.Cut(label, " · "); found && strings.TrimSpace(head) != "" {
+		label = strings.TrimSpace(head)
+	}
+	// 2) Embedded absolute path → last two segments:
+	//    "4. /Volumes/x/…/repo" → "4. …/repo". Sibling workspaces share base_dir,
+	//    so the tail is what tells them apart.
+	label = telegramShortenPathInLabel(label)
+	if len(label) > telegramButtonLabelLimit {
+		// 3) Last resort: cut from the left on a rune boundary, keeping the index.
+		r := []rune(label)
+		for len(string(r)) > telegramButtonLabelLimit-1 && len(r) > 4 {
+			r = r[1:]
+		}
+		label = "…" + string(r)
+	}
+	return label
+}
+
+// telegramLabelPath matches an absolute path embedded in a label. It stops at
+// whitespace so "4. /a/b/c · meta" only captures the path.
+var telegramLabelPath = regexp.MustCompile(`(/[^\s]+)`)
+
+// telegramShortenPathInLabel replaces every absolute path in the label with an
+// ellipsis plus its last two segments, which is what distinguishes sibling
+// workspaces that share a long base_dir.
+func telegramShortenPathInLabel(label string) string {
+	return telegramLabelPath.ReplaceAllStringFunc(label, func(path string) string {
+		segs := strings.Split(strings.Trim(path, "/"), "/")
+		if len(segs) <= 2 {
+			return path
+		}
+		return "…/" + strings.Join(segs[len(segs)-2:], "/")
+	})
+}
+
+// telegramCardText renders the textual part of a card as markdown for
+// sendRichMessage. Interactive elements are omitted on purpose: they travel as
+// inline keyboard rows, and repeating them as bracketed text would duplicate the
+// buttons in the message body.
+func telegramCardText(card *core.Card) string {
+	var sb strings.Builder
+	if card.Header != nil && card.Header.Title != "" {
+		sb.WriteString("**")
+		sb.WriteString(card.Header.Title)
+		sb.WriteString("**\n\n")
+	}
+	for _, elem := range card.Elements {
+		switch e := elem.(type) {
+		case core.CardListItem:
+			// The label travels on the keyboard button (see telegramCardListRow), so
+			// the body skips the row when a keyboard will be attached; listing it
+			// again would duplicate every name right above its own button.
+			if telegramCardMarkup(card) != nil {
+				continue
+			}
+			if text := telegramButtonLabel(e.Text, e.BtnText); text != "" {
+				sb.WriteString(text)
+				sb.WriteString("\n")
+			}
+		case core.CardMarkdown:
+			if e.Content != "" {
+				sb.WriteString(e.Content)
+				sb.WriteString("\n\n")
+			}
+		case core.CardDivider:
+			sb.WriteString("———\n\n")
+		case core.CardSelect:
+			// Telegram has no dropdown element, so list the choices as text the
+			// user can still answer by typing.
+			if e.Placeholder != "" {
+				sb.WriteString(e.Placeholder)
+				sb.WriteString(": ")
+			}
+			for i, opt := range e.Options {
+				if i > 0 {
+					sb.WriteString(" | ")
+				}
+				sb.WriteString(opt.Text)
+			}
+			sb.WriteString("\n\n")
+		case core.CardNote:
+			if e.Text != "" {
+				sb.WriteString("_")
+				sb.WriteString(e.Text)
+				sb.WriteString("_\n")
+			}
+		}
+	}
+	return strings.TrimRight(sb.String(), "\n")
+}
+
+// ReplyCard implements core.CardSender: the card replies to the triggering message.
+func (p *Platform) ReplyCard(ctx context.Context, rctx any, card *core.Card) error {
+	rc, ok := rctx.(replyContext)
+	if !ok {
+		return fmt.Errorf("telegram: invalid reply context type %T", rctx)
+	}
+	return p.sendCard(ctx, rc, card, rc.messageID)
+}
+
+// SendCard implements core.CardSender: the card is a new message in the chat.
+func (p *Platform) SendCard(ctx context.Context, rctx any, card *core.Card) error {
+	rc, ok := rctx.(replyContext)
+	if !ok {
+		return fmt.Errorf("telegram: invalid reply context type %T", rctx)
+	}
+	return p.sendCard(ctx, rc, card, 0)
+}
+
+func (p *Platform) sendCard(ctx context.Context, rc replyContext, card *core.Card, replyMsgID int) error {
+	text := telegramCardText(card)
+	markup := telegramCardMarkup(card)
+
+	// Rich messages render markdown, so card bodies keep their formatting.
+	if _, err := p.sendRichMessage(ctx, rc.chatID, rc.threadID, replyMsgID, text, markup); err == nil {
+		return nil
+	} else {
+		slog.Debug("telegram: sendRichMessage card fallback to HTML", "error", err)
+	}
+
+	bot, err := p.connectedBot("send card")
+	if err != nil {
+		return err
+	}
+	params := &tgbot.SendMessageParams{
+		ChatID:          rc.chatID,
+		MessageThreadID: rc.threadID,
+		Text:            core.FormatSmartTelegramHTML(text),
+		ParseMode:       models.ParseModeHTML,
+		ReplyMarkup:     markup,
+	}
+	if replyMsgID != 0 {
+		params.ReplyParameters = &models.ReplyParameters{MessageID: replyMsgID}
+	}
+	if _, err := bot.SendMessage(ctx, params); err != nil {
+		if strings.Contains(err.Error(), "can't parse") {
+			slog.Warn("telegram: card HTML rejected, sending plain text", "error", err.Error())
+			params.Text = text
+			params.ParseMode = ""
+			_, err = bot.SendMessage(ctx, params)
+		}
+		if err != nil {
+			return fmt.Errorf("telegram: sendCard: %w", err)
+		}
+	}
+	return nil
+}
+
+// handleCardNavCallback re-renders the card that owns the clicked button and
+// replaces it in place, so paging and switching do not pile up messages.
+func (p *Platform) handleCardNavCallback(ctx context.Context, bot telegramBot, chatID int64, messageID int, sessionKey, userID, action string) {
+	card := p.cardNav(action, sessionKey, userID)
+	if card == nil {
+		slog.Debug("telegram: card action produced no card", "action", action)
+		return
+	}
+	text := telegramCardText(card)
+	markup := telegramCardMarkup(card)
+	if markup == nil {
+		// An explicit empty keyboard removes the stale buttons; omitting
+		// reply_markup would leave them clickable after the card changed.
+		markup = &models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}}
+	}
+	if _, err := p.editRichMessage(ctx, chatID, messageID, text, markup); err == nil {
+		return
+	}
+	if _, err := bot.EditMessageText(ctx, &tgbot.EditMessageTextParams{
+		ChatID:      chatID,
+		MessageID:   messageID,
+		Text:        core.FormatSmartTelegramHTML(text),
+		ParseMode:   models.ParseModeHTML,
+		ReplyMarkup: markup,
+	}); err != nil {
+		slog.Debug("telegram: card edit failed", "action", action, "error", err)
+	}
 }
 
 // DeletePreviewMessage deletes a stale preview message so the caller can send a fresh one.

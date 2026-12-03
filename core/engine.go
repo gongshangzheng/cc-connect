@@ -8257,6 +8257,10 @@ func (e *Engine) handleWorkspaceCommand(p Platform, msg *Message, args []string)
 
 	switch subCmd {
 	case "":
+		if supportsCards(p) {
+			e.replyWithCard(p, msg.ReplyCtx, e.renderWorkspaceCardSafe(msg.SessionKey, 1))
+			return
+		}
 		b, bindingKey, usable := e.lookupEffectiveWorkspaceBinding(channelKey)
 		if !usable {
 			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgWsNoBinding))
@@ -13857,6 +13861,14 @@ func (e *Engine) handleCardNavForUser(action, sessionKey, userID string) *Card {
 			}
 		}
 		return e.renderDirCardSafe(sessionKey, page)
+	case "/workspace":
+		page := 1
+		if args != "" {
+			if n, err := strconv.Atoi(args); err == nil && n > 0 {
+				page = n
+			}
+		}
+		return e.renderWorkspaceCardSafe(sessionKey, page)
 	case "/current":
 		return e.renderCurrentCard(sessionKey)
 	case "/history":
@@ -14207,6 +14219,9 @@ func (e *Engine) executeCardAction(cmd, args, sessionKey string) {
 		if errMsg != "" {
 			slog.Debug("dir card action failed", "message", errMsg)
 		}
+
+	case "/workspace":
+		e.executeWorkspaceCardAction(args, sessionKey)
 
 	case "/stop":
 		e.stopInteractiveSession(interactiveKey, nil, nil)
@@ -15091,6 +15106,201 @@ func (e *Engine) renderDirCard(sessionKey string, page int) (*Card, error) {
 	}
 
 	return cb.Build(), nil
+}
+
+// workspaceCardPageSize is the max candidate workspace rows per card page.
+const workspaceCardPageSize = 12
+
+// workspaceCardCandidates lists the immediate subdirectories of base_dir that
+// can be bound as a workspace for this project. Hidden directories are skipped
+// so dot-folders (.git, .cache) do not clutter the card. Sorted by name so the
+// paging and the short callback indices stay stable between renders.
+func (e *Engine) workspaceCardCandidates() []string {
+	base := strings.TrimSpace(e.baseDir)
+	if base == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(base)
+	if err != nil {
+		slog.Warn("workspace card: read base_dir failed", "base_dir", base, "error", err)
+		return nil
+	}
+	out := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		out = append(out, entry.Name())
+	}
+	sort.Strings(out)
+	return out
+}
+
+// workspaceBindAction is the callback payload for a candidate row. Telegram caps
+// callback_data at 64 bytes, so callers must keep workspace names short; the
+// renderer falls back to a text-only row when the payload would not fit.
+func workspaceBindAction(name string) string {
+	return "act:/workspace bind " + name
+}
+
+// workspaceCardMaxCallbackData mirrors Telegram's documented callback_data limit.
+const workspaceCardMaxCallbackData = 64
+
+// renderWorkspaceCard renders the candidate workspaces under base_dir as a card
+// with one switch button per row, so a chat can hop between projects without
+// typing `/workspace bind <name>`.
+func (e *Engine) renderWorkspaceCard(sessionKey string, page int) (*Card, error) {
+	if !e.multiWorkspace {
+		return nil, fmt.Errorf("%s", e.i18n.T(MsgWsNotEnabled))
+	}
+
+	agent, _ := e.sessionContextForKey(sessionKey)
+	currentDir := ""
+	if switcher, ok := agent.(WorkDirSwitcher); ok {
+		currentDir = switcher.GetWorkDir()
+	}
+	channelKey := e.extractWorkspaceChannelKey(sessionKey)
+	binding, _, _ := e.lookupEffectiveWorkspaceBinding(channelKey)
+
+	candidates := e.workspaceCardCandidates()
+	total := len(candidates)
+	totalPages := 1
+	if total > 0 {
+		totalPages = (total + workspaceCardPageSize - 1) / workspaceCardPageSize
+	}
+	if page < 1 {
+		page = 1
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+	start := (page - 1) * workspaceCardPageSize
+	end := start + workspaceCardPageSize
+	if end > total {
+		end = total
+	}
+
+	cb := NewCard().Title(e.i18n.T(MsgWsCardTitle), "turquoise")
+	cb.Markdown(e.i18n.Tf(MsgWsCardCurrent, currentDir))
+	if binding != nil && binding.Workspace != "" && filepath.Clean(binding.Workspace) != filepath.Clean(currentDir) {
+		cb.Markdown(e.i18n.Tf(MsgWsCardBound, binding.Workspace))
+	}
+
+	if total == 0 {
+		cb.Note(e.i18n.T(MsgWsCardEmpty))
+	} else {
+		cb.Divider()
+		for i := start; i < end; i++ {
+			name := candidates[i]
+			dir := normalizeWorkspacePath(filepath.Join(e.baseDir, name))
+			marker := "◻"
+			btnType := "default"
+			if currentDir != "" && dir == normalizeWorkspacePath(currentDir) {
+				marker = "▶"
+				btnType = "primary"
+			}
+			action := workspaceBindAction(name)
+			if len(action) > workspaceCardMaxCallbackData {
+				// Too long for a platform callback payload; keep the row readable but
+				// not clickable instead of sending a button that would fail on click.
+				cb.Markdown(fmt.Sprintf("%s `%s`", marker, name))
+				continue
+			}
+			cb.ListItemBtn(fmt.Sprintf("%s `%s`", marker, name), e.i18n.T(MsgWsCardSwitch), btnType, action)
+		}
+	}
+
+	if binding != nil && len(candidates) > 0 {
+		cb.Buttons(DangerBtn(e.i18n.T(MsgWsCardUnbind), "act:/workspace unbind"))
+	}
+
+	var navBtns []CardButton
+	if totalPages > 1 && page > 1 {
+		navBtns = append(navBtns, e.cardPrevButton(fmt.Sprintf("nav:/workspace %d", page-1)))
+	}
+	navBtns = append(navBtns, e.cardBackButton())
+	if totalPages > 1 && page < totalPages {
+		navBtns = append(navBtns, e.cardNextButton(fmt.Sprintf("nav:/workspace %d", page+1)))
+	}
+	cb.Buttons(navBtns...)
+
+	if totalPages > 1 {
+		cb.Note(e.i18n.Tf(MsgWsCardPageHint, page, totalPages))
+	}
+
+	return cb.Build(), nil
+}
+
+// renderWorkspaceCardSafe wraps renderWorkspaceCard and returns an error card on failure.
+func (e *Engine) renderWorkspaceCardSafe(sessionKey string, page int) *Card {
+	card, err := e.renderWorkspaceCard(sessionKey, page)
+	if err != nil {
+		return e.simpleCard(e.i18n.T(MsgWsCardTitle), "red", err.Error())
+	}
+	return card
+}
+
+// executeWorkspaceCardAction applies a button action from the workspace card.
+// It binds or unbinds the channel, clears any per-channel /dir override so the
+// binding actually takes effect, and resets the session so the next turn starts
+// an agent in the new directory.
+func (e *Engine) executeWorkspaceCardAction(args, sessionKey string) {
+	if e.workspaceBindings == nil || !e.multiWorkspace {
+		return
+	}
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return
+	}
+	projectKey := "project:" + e.name
+	channelKey := e.extractWorkspaceChannelKey(sessionKey)
+	if channelKey == "" {
+		return
+	}
+	interactiveKey := e.interactiveKeyForSessionKey(sessionKey)
+
+	switch fields[0] {
+	case "bind":
+		if len(fields) < 2 {
+			return
+		}
+		name := fields[1]
+		wsPath := normalizeWorkspacePath(filepath.Join(e.baseDir, name))
+		info, err := os.Stat(wsPath)
+		if err != nil || !info.IsDir() {
+			slog.Warn("workspace card: candidate is not a directory", "name", name, "path", wsPath)
+			return
+		}
+		e.workspaceBindings.Bind(projectKey, channelKey, name, wsPath)
+		e.clearWorkspaceOverrideAndSession(interactiveKey, sessionKey)
+		slog.Info("workspace bound via card", "project", e.name, "channel", channelKey, "workspace", wsPath)
+
+	case "unbind":
+		e.workspaceBindings.Unbind(projectKey, channelKey)
+		e.clearWorkspaceOverrideAndSession(interactiveKey, sessionKey)
+		slog.Info("workspace unbound via card", "project", e.name, "channel", channelKey)
+	}
+}
+
+// clearWorkspaceOverrideAndSession drops the per-channel directory override left
+// behind by `/dir` and resets the active session, so the next message resolves the
+// workspace from the binding instead of the stale override.
+func (e *Engine) clearWorkspaceOverrideAndSession(interactiveKey, sessionKey string) {
+	if e.projectState != nil {
+		if e.multiWorkspace {
+			e.projectState.ClearWorkspaceDirOverride(interactiveKey)
+		} else {
+			e.projectState.ClearWorkDirOverride()
+		}
+		e.projectState.Save()
+	}
+	e.cleanupInteractiveState(interactiveKey)
+	if _, sessions := e.sessionContextForKey(sessionKey); sessions != nil {
+		s := sessions.GetOrCreateActive(sessionKey)
+		s.SetAgentSessionID("", "")
+		s.ClearHistory()
+		sessions.Save()
+	}
 }
 
 // ──────────────────────────────────────────────────────────────
