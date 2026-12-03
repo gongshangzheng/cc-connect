@@ -5,7 +5,7 @@ description: Create a Telegram bot, change its profile photo (avatar), or toggle
 
 # Telegram bot operations (BotFather via ego-browser)
 
-Three things about a Telegram bot are **not** reachable through the Bot API, so they
+Four things about a Telegram bot are **not** reachable through the Bot API, so they
 have to be driven through @BotFather in the web UI:
 
 | Operation | Bot API | This skill |
@@ -13,6 +13,7 @@ have to be driven through @BotFather in the web UI:
 | Set profile photo | no method exists | `tg-bot-avatar` |
 | Group privacy mode | readable (`getMe.can_read_all_group_messages`), no setter | `tg-bot-privacy` |
 | Create a bot | impossible (no API) | `tg-bot-create` |
+| Delete a bot | impossible (no API) | `tg-bot-delete` |
 
 Everything else (commands menu, description, sending messages, webhooks) is plain
 HTTP and does not need a browser — see "Verify with the Bot API" below.
@@ -39,6 +40,11 @@ $S/tools/tg-bot-avatar --bot @tangwen_pi_bot --image /abs/path/avatar.png
 # Group messages: bridges need privacy OFF, otherwise the bot never receives
 # ordinary group messages even though it looks connected.
 $S/tools/tg-bot-privacy --bot @tangwen_pi_bot --mode off
+
+# Delete a bot. Without --yes this stops at BotFather's confirmation and cancels,
+# which is the safe way to check that the right bot would be targeted.
+$S/tools/tg-bot-delete --bot @tangwen_pi_bot          # dry run, deletes nothing
+$S/tools/tg-bot-delete --bot @tangwen_pi_bot --yes    # irreversible
 ```
 
 Each script prints one JSON object and exits non-zero on failure:
@@ -89,6 +95,10 @@ These were the non-obvious parts; keep them in mind when editing the scripts.
 - **Privacy has two dialog shapes**: newer replies read
   `Current status is: DISABLED` with `Enable`/`Disable` buttons, older ones read
   `Privacy mode is enabled for <bot>` with `Turn off`/`Turn on`. Both are handled.
+- **Deletion is confirmed by typing a phrase, not by clicking**: BotFather answers
+  the picked bot with "Send 'Yes, I am totally sure.' to confirm". `--yes` is
+  required to type it; without it the run reports the prompt and sends `/cancel`
+  so no half-armed deletion is left in the chat.
 
 ## Verify with the Bot API
 
@@ -106,6 +116,27 @@ curl -s -x http://127.0.0.1:7890 \
 
 `-x` is only needed where `api.telegram.org` is blocked; drop it otherwise.
 
+## Avatar assets
+
+Brand images are not committed here (licensing). Two that were used, and how to
+rebuild them at 512x512 square — the shape Telegram expects:
+
+```bash
+# Z-Library wordmark (Wikimedia Commons: File:Z-Library logo.svg)
+curl -sSL "https://upload.wikimedia.org/wikipedia/commons/8/89/Z-Library_logo.svg" -o /tmp/zlib.svg
+rsvg-convert -w 1600 /tmp/zlib.svg -o /tmp/zlib-hi.png
+magick /tmp/zlib-hi.png -background white -alpha remove -alpha off /tmp/zlib-wordmark.png
+magick -size 1024x1024 xc:white \( /tmp/zlib-wordmark.png -resize 760x \) \
+  -gravity center -composite -resize 512x512 /tmp/zlib-avatar.png
+
+# Codex wordmark (official og:image on openai.com/codex)
+curl -sSL "https://images.ctfassets.net/kftzwdyauwt9/2Z64goaCYuEmGe825kLJFB/ccd8ea0a41e98a3a273357ae621dfe72/codex-og-image.png?w=1200" -o /tmp/codex-og.png
+magick /tmp/codex-og.png -gravity center -crop 630x630+0+0 +repage -resize 512x512 /tmp/codex-avatar.png
+```
+
+Keep the subject inside the inscribed circle: Telegram centre-crops to a circle,
+so a wide wordmark must sit on a square canvas with padding, as above.
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |
@@ -116,6 +147,8 @@ curl -s -x http://127.0.0.1:7890 \
 | `no photo prompt after choosing @bot` | BotFather had no pending `/setuserpic` (e.g. an earlier run was interrupted). Re-run; the script always starts from `/setuserpic`. |
 | `username already taken` (exit 3) | Usernames are global. Re-run `tg-bot-create` with another `--username`. |
 | Avatar looks cropped | Telegram centre-crops to a circle; use a square image with the subject centred, ≥512×512. |
+| `tg-bot-avatar` says `BotFather button not found: @handle` | The handle is wrong — BotFather's picker lists the exact `@username`, and a plausible-looking typo fails there. Read it off `/mybots`. |
+| Delete exited 2, `stage: confirm` | Expected without `--yes`. Re-run with `--yes` if you really mean it. |
 
 ## Security
 

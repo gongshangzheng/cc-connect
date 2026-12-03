@@ -76,7 +76,7 @@ await finish(task, {
   token,
   next: [
     "Store the token outside the repo, e.g. export TGBOT_<NAME>='<id>:<secret>'",
-    `Optional: ${"bin/tg-bot-avatar"} --bot @${botUsername || CFG.username} --image <abs path>`,
+    `Optional: ${"tools/tg-bot-avatar"} --bot @${botUsername || CFG.username} --image <abs path>`,
     "Run /setprivacy → Disable if the bot must read group messages.",
   ],
 });

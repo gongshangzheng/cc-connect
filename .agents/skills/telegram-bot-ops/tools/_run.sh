@@ -8,7 +8,8 @@
 #   _run.sh <body.mjs> [key=value ...]
 #
 # Recognised keys: space, bot, image, mode, displayName, username,
-#                  replyWaitMs, uploadWaitMs, photoWaitMs, keep (0|1), dryRun (0|1)
+#                  replyWaitMs, uploadWaitMs, photoWaitMs, keep (0|1), dryRun (0|1),
+#                  confirm (0|1)
 set -euo pipefail
 
 SKILL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,6 +27,7 @@ uploadWaitMs=3000
 photoWaitMs=5000
 keep=0
 dryRun=0
+confirm=0
 
 for kv in "$@"; do
   key="${kv%%=*}"; value="${kv#*=}"
@@ -40,6 +42,7 @@ for kv in "$@"; do
     uploadWaitMs) uploadWaitMs="$value" ;;
     photoWaitMs) photoWaitMs="$value" ;;
     keep) keep="$value" ;;
+    confirm) confirm="$value" ;;
     dryRun) dryRun="$value" ;;
     *) echo "_run.sh: unknown key '$key'" >&2; exit 2 ;;
   esac
@@ -57,7 +60,7 @@ python3 - "$SKILL_DIR/lib/_helpers.mjs" "$BODY_SCRIPT" \
   "spaceName=$space" "botHandle=$bot" "imagePath=$image" "mode=$mode" \
   "displayName=$displayName" "username=$username" \
   "replyWaitMs=$replyWaitMs" "uploadWaitMs=$uploadWaitMs" "photoWaitMs=$photoWaitMs" \
-  "keepSpace=$keep" <<'PY' > "$composed"
+  "keepSpace=$keep" "confirm=$confirm" <<'PY' > "$composed"
 import json
 import sys
 
@@ -67,7 +70,7 @@ for kv in sys.argv[3:]:
     key, _, value = kv.partition("=")
     if key in ("replyWaitMs", "uploadWaitMs", "photoWaitMs"):
         value = int(value)
-    elif key == "keepSpace":
+    elif key in ("keepSpace", "confirm"):
         value = value == "1"
     cfg[key] = value
 

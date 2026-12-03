@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Delete a Telegram bot via @BotFather. IRREVERSIBLE.
+#
+#   tg-bot-delete --bot @tangwen_pi_bot            # dry run: reaches the
+#                                                  # confirmation and cancels
+#   tg-bot-delete --bot @tangwen_pi_bot --yes      # actually deletes
+#
+# Without --yes this only proves that BotFather would delete the bot (it prints
+# the confirmation prompt it got) and then sends /cancel. The bot's token dies
+# with the bot, so remove it from configs and env files afterwards.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+bot=""; space="telegram-bot-ops"; keep=0; dry=0; confirm=0
+
+usage() {
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+  exit "${1:-0}"
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --bot) bot="${2:?}"; shift 2 ;;
+    --space) space="${2:?}"; shift 2 ;;
+    --yes) confirm=1; shift ;;
+    --keep) keep=1; shift ;;
+    --dry-run) dry=1; shift ;;
+    -h|--help) usage 0 ;;
+    *) echo "tg-bot-delete: unknown argument '$1'" >&2; usage 1 ;;
+  esac
+done
+
+[ -n "$bot" ] || { echo "tg-bot-delete: --bot is required" >&2; exit 2; }
+
+case "$bot" in
+  @*) ;;
+  *) bot="@$bot" ;;
+esac
+
+if [ "$confirm" = "1" ] && [ "$dry" != "1" ]; then
+  echo "tg-bot-delete: deleting $bot in 5s — Ctrl-C to abort" >&2
+  sleep 5
+fi
+
+exec "$HERE/_run.sh" "$HERE/../lib/delete-bot.mjs" \
+  "space=$space" "bot=$bot" "confirm=$confirm" \
+  "keep=$keep" "dryRun=$dry"
